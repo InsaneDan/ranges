@@ -1,0 +1,10 @@
+spring:
+  application:
+    name: ranges
+
+server:
+  port: 8081
+
+app:
+  files:
+    directory: data

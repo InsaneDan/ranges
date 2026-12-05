@@ -1,0 +1,72 @@
+package com.training.ranges.controller
+
+import com.training.ranges.dto.FileItem
+import com.training.ranges.service.FileService
+import org.springframework.core.io.FileSystemResource
+import org.springframework.http.HttpHeaders
+import org.springframework.http.HttpRange
+import org.springframework.http.HttpStatus
+import org.springframework.http.MediaType
+import org.springframework.http.MediaTypeFactory
+import org.springframework.http.ResponseEntity
+import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.PathVariable
+import org.springframework.web.bind.annotation.RequestHeader
+import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RestController
+import java.io.IOException
+import java.io.UncheckedIOException
+import java.nio.file.Files
+import java.nio.file.Path
+
+@RestController
+@RequestMapping("/files")
+class FileController(private val fileService: FileService) {
+
+    @GetMapping
+    fun files(): List<FileItem>  {
+        return fileService.list()
+    }
+
+    @GetMapping("/{fileName}")
+    fun download(@PathVariable fileName: String,
+                 @RequestHeader(name = HttpHeaders.RANGE, required = false) range: String?): ResponseEntity<*> {
+        val path = fileService.find(fileName) ?: return ResponseEntity.notFound().build<Void>()
+        if (range.isNullOrBlank()) {
+            return full(path, fileName)
+        }
+        return partial(path, range)
+    }
+
+    private fun full(path: Path, fileName: String): ResponseEntity<FileSystemResource> {
+        val resource = FileSystemResource(path)
+        val types = MediaTypeFactory.getMediaTypes(fileName)
+        val mediaType = types.firstOrNull() ?: MediaType.APPLICATION_OCTET_STREAM
+        val size = try {
+            Files.size(path)
+        } catch (exception: IOException) {
+            throw UncheckedIOException(exception)
+        }
+        return ResponseEntity.ok()
+            .contentType(mediaType)
+            .contentLength(size)
+            .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+            .body(resource)
+    }
+
+    private fun partial(path: Path, range: String?): ResponseEntity<*> {
+        val ranges = HttpRange.parseRanges(range)
+        if (ranges.size != 1) {
+            return ResponseEntity.badRequest().build<Void>()
+        }
+        val resource = FileSystemResource(path)
+        val region = ranges[0].toResourceRegion(resource)
+        val types = MediaTypeFactory.getMediaTypes(path.fileName.toString())
+        val mediaType = types.firstOrNull() ?: MediaType.APPLICATION_OCTET_STREAM
+        return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
+            .contentType(mediaType)
+            .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+            .body(region)
+    }
+
+}
