@@ -2,6 +2,7 @@ package com.training.ranges.controller
 
 import com.training.ranges.dto.FileItem
 import com.training.ranges.service.FileService
+import jakarta.validation.constraints.Pattern
 import org.springframework.core.io.FileSystemResource
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpRange
@@ -23,19 +24,33 @@ import java.nio.file.Path
 @RequestMapping("/files")
 class FileController(private val fileService: FileService) {
 
+    /**
+     * Получить список всех файлов, доступных для скачивания
+     *
+     * @return the file items
+     */
     @GetMapping
     fun files(): List<FileItem>  {
         return fileService.list()
     }
 
-    @GetMapping("/{fileName}")
+    /**
+     * Получить часть файла в виде массива байтов (json).
+     * Если не указан диапазон - весь файл
+     *
+     * @param fileName the file name
+     * @param rangeBytes
+     * @return the response entity
+     */
+    @GetMapping("/getBytes/{fileName}")
     fun download(@PathVariable fileName: String,
-                 @RequestHeader(name = HttpHeaders.RANGE, required = false) range: String?): ResponseEntity<*> {
+                 @RequestHeader(name = HttpHeaders.RANGE, required = false)
+                 @Pattern(regexp = "^[0-9]*-[0-9]*\$") rangeBytes: String?): ResponseEntity<*> {
         val path = fileService.find(fileName) ?: return ResponseEntity.notFound().build<Void>()
-        if (range.isNullOrBlank()) {
+        if (rangeBytes.isNullOrBlank()) {
             return full(path, fileName)
         }
-        return partial(path, range)
+        return partial(path, rangeBytes)
     }
 
     private fun full(path: Path, fileName: String): ResponseEntity<FileSystemResource> {
@@ -55,7 +70,9 @@ class FileController(private val fileService: FileService) {
     }
 
     private fun partial(path: Path, range: String?): ResponseEntity<*> {
-        val ranges = HttpRange.parseRanges(range)
+        val ranges = HttpRange.parseRanges(
+            range?.let { if (it.startsWith("bytes=")) it else "bytes=$it" }
+        )
         if (ranges.size != 1) {
             return ResponseEntity.badRequest().build<Void>()
         }
