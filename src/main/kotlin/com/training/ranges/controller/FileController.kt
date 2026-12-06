@@ -142,7 +142,7 @@ class FileController(private val fileService: FileService) {
             throw UncheckedIOException(exception)
         }
         return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
-            .header(HttpHeaders.CONTENT_RANGE, "bytes = */$size")
+            .header(HttpHeaders.CONTENT_RANGE, "bytes */$size")
             .build()
     }
 

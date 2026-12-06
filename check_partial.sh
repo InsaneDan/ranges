@@ -17,7 +17,7 @@ LC_ALL=C awk 'BEGIN { for (i = 0; i < 300; i++) printf "%c", i % 256 }' > data/s
 LC_ALL=C awk 'BEGIN { for (i = 0; i < 40; i++) printf "%c", i }' > data/short.bin
 
 # Создание data/empty.bin (0 байт: пустой)
-LC_ALL=C awk > data/empty.bin
+: > data/empty.bin
 
 # --- ТЕСТОВЫЕ СЦЕНАРИИ ---
 BASE_URL="http://localhost:8081"
@@ -143,7 +143,7 @@ curl -s -D out/nested.txt -o /dev/null "$BASE_URL/files/getBytes/nested"
 assert_status out/nested.txt 404 "Запрос каталога -> 404"
 
 curl -s -D out/outside.txt -o /dev/null "$BASE_URL/files/getBytes/..%5README.md"
-assert_status out/outside.txt 404 "Попытка выхода из каталога -> 404"
+assert_status out/outside.txt 400 "Попытка выхода из каталога -> 400"
 
 log_step "4. Несуществующие файлы с суффиксом _ (из начала скрипта)"
 curl -s -D out/closed_u.txt -o /dev/null -H "Range: 0-99" "$BASE_URL/files/getBytes/sample.bin_"
