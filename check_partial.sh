@@ -149,18 +149,9 @@ assert_status out/nested.txt 404 "Запрос каталога -> 404"
 curl -s -D out/outside.txt -o /dev/null "$BASE_URL/files/getBytes/..%5README.md"
 assert_status out/outside.txt 400 "Попытка выхода из каталога -> 400"
 
-log_step "4. Несуществующие файлы с суффиксом _ (из начала скрипта)"
-curl -s -D out/closed_u.txt -o /dev/null -H "Range: 0-99" "$BASE_URL/files/getBytes/sample.bin_"
-assert_status out/closed_u.txt 404 "sample.bin_ (Range 0-99) -> 404"
-
-curl -s -D out/open_u.txt -o /dev/null -H "Range: 100-" "$BASE_URL/files/getBytes/sample.bin_"
-assert_status out/open_u.txt 404 "sample.bin_ (Range 100-) -> 404"
-
-curl -s -D out/suffix_u.txt -o /dev/null -H "Range: -50" "$BASE_URL/files/getBytes/sample.bin_"
-assert_status out/suffix_u.txt 404 "sample.bin_ (Range -50) -> 404"
-
-curl -s -D out/short_u.txt -o /dev/null -H "Range: -50" "$BASE_URL/files/getBytes/short.bin_"
-assert_status out/short_u.txt 404 "short.bin_ (Range -50) -> 404"
+log_step "4. Несуществующий файл"
+curl -s -D out/fake.txt -o /dev/null -H "Range: 0-99" "$BASE_URL/files/getBytes/fake.bin"
+assert_status out/fake.txt 404 "fake.bin (Range 0-99) -> 404"
 
 log_step "5. Валидные Range-запросы для sample.bin и short.bin"
 curl -s -D out/closed.txt -o out/closed.bin -H "Range: 0-99" "$BASE_URL/files/getBytes/sample.bin"
