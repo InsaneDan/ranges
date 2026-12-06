@@ -1,8 +1,11 @@
 package com.training.ranges.controller
 
+import com.training.ranges.dto.FileChunk
 import com.training.ranges.dto.FileItem
+import com.training.ranges.service.FileDownloadService
 import com.training.ranges.service.FileService
 import jakarta.validation.constraints.Pattern
+import org.apache.catalina.webresources.FileResource
 import org.slf4j.LoggerFactory
 import org.springframework.core.io.FileSystemResource
 import org.springframework.http.HttpHeaders
@@ -15,6 +18,7 @@ import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.RequestHeader
 import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import java.io.IOException
 import java.io.UncheckedIOException
@@ -23,7 +27,10 @@ import java.nio.file.Path
 
 @RestController
 @RequestMapping("/files")
-class FileController(private val fileService: FileService) {
+class FileController(
+    private val fileService: FileService,
+    private val fileDownloadService: FileDownloadService
+) {
 
     private val log = LoggerFactory.getLogger(FileService::class.java)
 
@@ -59,6 +66,39 @@ class FileController(private val fileService: FileService) {
             return full(path, fileName)
         }
         return partial(path, rangeBytes)
+    }
+
+    @GetMapping("/getChunk/{fileName}")
+    fun getChunk(@PathVariable fileName: String,
+                 @RequestParam chunkSize: Long): ResponseEntity<*> {
+        val chunk = fileDownloadService.getChunk(fileName, chunkSize)
+            ?: return ResponseEntity.notFound().build<Void>()
+        return toResponse(fileName, chunk)
+    }
+
+    private fun toResponse(fileName: String, fileChunk: FileChunk): ResponseEntity<*> {
+        val types = MediaTypeFactory.getMediaTypes(fileName)
+        val mediaType = types.firstOrNull() ?: MediaType.APPLICATION_OCTET_STREAM
+        val ready = fileChunk.ready
+        if (ready != null) {
+            return ResponseEntity.ok()
+                .contentType(mediaType)
+                .contentLength(fileChunk.total)
+                .header(HttpHeaders.CONTENT_DISPOSITION, "inline;filename=$fileName")
+                .body(FileSystemResource(ready))
+        }
+        val contentRange = if (fileChunk.total == 0L) {
+            "bytes */0"
+        } else {
+            "bytes ${fileChunk.start}-${fileChunk.end}/${fileChunk.total}"
+        }
+        return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
+            .contentType(mediaType)
+            .contentLength(fileChunk.body.size.toLong())
+            .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+            .header(HttpHeaders.CONTENT_DISPOSITION, "inline;filename=$fileName")
+            .header(HttpHeaders.CONTENT_RANGE, contentRange)
+            .body(fileChunk.body)
     }
 
     /**
