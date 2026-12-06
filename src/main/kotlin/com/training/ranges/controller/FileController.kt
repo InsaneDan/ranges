@@ -69,21 +69,57 @@ class FileController(private val fileService: FileService) {
             .body(resource)
     }
 
+    /**
+     * Partial
+     *
+     * @param path
+     * @param range
+     * @return the response entity
+     */
     private fun partial(path: Path, range: String?): ResponseEntity<*> {
-        val ranges = HttpRange.parseRanges(
-            range?.let { if (it.startsWith("bytes=")) it else "bytes=$it" }
-        )
+        // если в диапазон передали только числа - дописать префикс для правильного парсинга
+        val ranges = try {
+            HttpRange.parseRanges(
+                range?.let { if (it.startsWith("bytes=")) it else "bytes=$it" }
+            )
+        } catch (e: IllegalArgumentException) {
+            return unsatisfiable(path)
+        }
+        // если больше 1 диапазона //TODO добавить обработку нескольких диапазонов
         if (ranges.size != 1) {
             return ResponseEntity.badRequest().build<Void>()
         }
         val resource = FileSystemResource(path)
-        val region = ranges[0].toResourceRegion(resource)
+        // если диапазон выходит за допустимые границы
+        val region = try {
+            ranges[0].toResourceRegion(resource)
+        } catch (e: IllegalArgumentException) {
+            return unsatisfiable(path)
+        }
         val types = MediaTypeFactory.getMediaTypes(path.fileName.toString())
         val mediaType = types.firstOrNull() ?: MediaType.APPLICATION_OCTET_STREAM
         return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
             .contentType(mediaType)
             .header(HttpHeaders.ACCEPT_RANGES, "bytes")
             .body(region)
+    }
+
+    /**
+     * Возвращает HTTP 416, в заголовке - размер файла
+     *
+     * @param path
+     * @return the response entity
+     * @throws UncheckedIOException - если файл отсутствует
+     */
+    private fun unsatisfiable(path: Path): ResponseEntity<Void> {
+        val size = try {
+            Files.size(path)
+        } catch (exception: IOException) {
+            throw UncheckedIOException(exception)
+        }
+        return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+            .header(HttpHeaders.CONTENT_RANGE, "bytes = */$size")
+            .build()
     }
 
 }
