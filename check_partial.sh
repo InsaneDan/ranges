@@ -1,5 +1,9 @@
 #!/bin/sh
 
+# --- УДАЛИТЬ СТАРЫЕ ПАПКИ ---
+rm -rf data
+rm -rf out
+
 # --- СОЗДАТЬ ФАЙЛЫ ДЛЯ ТЕСТОВ ---
 mkdir -p data/nested
 
@@ -260,10 +264,104 @@ cat out/part1.bin out/part2.bin > out/result.bin
 assert_size out/result.bin 300 "Размер склеенного result.bin"
 assert_files_equal out/result.bin data/sample.bin "Склеенный result.bin побайтово совпадает с data/sample.bin"
 
+log_step "8. Докачка getChunk без заголовка Range"
+rm -f out/sample.bin out/sample.bin.part
+
+curl -s -D out/chunk-missing.txt -o /dev/null "$BASE_URL/files/getChunk/missing.txt?chunkSize=100"
+assert_status out/chunk-missing.txt 404 "getChunk неизвестного файла -> 404"
+
+curl -s -D out/getchunk1.txt -o out/getchunk1.bin "$BASE_URL/files/getChunk/sample.bin?chunkSize=100"
+assert_status out/getchunk1.txt 206 "getChunk первый чанк -> 206"
+assert_header out/getchunk1.txt "Content-Range" "bytes 0-99/300" "Content-Range первого чанка"
+assert_header out/getchunk1.txt "Content-Length" "100" "Content-Length первого чанка"
+assert_header out/getchunk1.txt "Accept-Ranges" "bytes" "Accept-Ranges первого чанка"
+assert_header out/getchunk1.txt "Content-Disposition" "inline;filename=sample.bin" "Content-Disposition первого чанка"
+assert_size out/getchunk1.bin 100 "Размер тела первого чанка"
+assert_size out/sample.bin.part 100 "Размер sample.bin.part после первого чанка"
+assert_files_equal out/sample.bin.part out/getchunk1.bin "sample.bin.part совпадает с телом первого чанка"
+
+ok=true
+i=0
+while [ "$i" -lt 100 ]; do
+    b=$(od -An -t u1 -j "$i" -N 1 out/getchunk1.bin | tr -d ' ')
+    if [ "$b" -ne "$i" ]; then
+        ok=false
+        break
+    fi
+    i=$((i + 1))
+done
+if [ "$ok" = true ]; then
+    pass "Байты первого чанка соответствуют 0..99"
+else
+    fail "Ошибка в байтах первого чанка на позиции $i (ожидалось $i, получено $b)"
+fi
+
+curl -s -D out/getchunk2.txt -o out/getchunk2.bin "$BASE_URL/files/getChunk/sample.bin?chunkSize=100"
+assert_status out/getchunk2.txt 206 "getChunk второй чанк -> 206"
+assert_header out/getchunk2.txt "Content-Range" "bytes 100-199/300" "Content-Range второго чанка"
+assert_header out/getchunk2.txt "Content-Length" "100" "Content-Length второго чанка"
+assert_size out/getchunk2.bin 100 "Размер тела второго чанка"
+assert_size out/sample.bin.part 200 "Размер sample.bin.part после второго чанка"
+
+ok=true
+i=0
+while [ "$i" -lt 100 ]; do
+    expect=$(((100 + i) % 256))
+    b=$(od -An -t u1 -j "$i" -N 1 out/getchunk2.bin | tr -d ' ')
+    if [ "$b" -ne "$expect" ]; then
+        ok=false
+        break
+    fi
+    i=$((i + 1))
+done
+if [ "$ok" = true ]; then
+    pass "Байты второго чанка соответствуют 100..199 (mod 256)"
+else
+    fail "Ошибка в байтах второго чанка на позиции $i (ожидалось $expect, получено $b)"
+fi
+
+curl -s -D out/getchunk3.txt -o out/getchunk3.bin "$BASE_URL/files/getChunk/sample.bin?chunkSize=100"
+assert_status out/getchunk3.txt 200 "getChunk последний чанк -> 200"
+assert_header out/getchunk3.txt "Content-Length" "300" "Content-Length полного файла"
+assert_header out/getchunk3.txt "Content-Disposition" "inline;filename=sample.bin" "Content-Disposition полного файла"
+assert_size out/getchunk3.bin 300 "Размер тела полного файла"
+assert_files_equal out/getchunk3.bin data/sample.bin "Тело полного ответа совпадает с data/sample.bin"
+assert_size out/sample.bin 300 "Размер собранного out/sample.bin"
+assert_files_equal out/sample.bin data/sample.bin "out/sample.bin совпадает с data/sample.bin"
+if [ ! -f out/sample.bin.part ]; then
+    pass "sample.bin.part удалён после сборки"
+else
+    fail "sample.bin.part остался после сборки"
+fi
+
+curl -s -D out/getchunk4.txt -o out/getchunk4.bin "$BASE_URL/files/getChunk/sample.bin?chunkSize=100"
+assert_status out/getchunk4.txt 200 "Повторный getChunk уже собранного файла -> 200"
+assert_header out/getchunk4.txt "Content-Length" "300" "Content-Length повторного полного ответа"
+assert_files_equal out/getchunk4.bin data/sample.bin "Повторный ответ совпадает с data/sample.bin"
+if [ ! -f out/sample.bin.part ]; then
+    pass "Повторный getChunk не создаёт sample.bin.part"
+else
+    fail "Повторный getChunk снова создал sample.bin.part"
+fi
+
 # --- Итоги ---
 printf "\n========================================\n"
 printf "ИТОГО: Пройдено: %d | Провалено: %d\n" "$PASS" "$FAIL"
 printf "========================================\n"
+
+printf "\nУдалить папки data и out? (y/N): "
+read -r ans
+case "$ans" in
+    [yY]|[yY][eE][sS]|[дД]|[дД][аА])
+        # --- УДАЛИТЬ ПАПКИ ---
+        rm -rf data
+        rm -rf out
+        printf "Папки удалены.\n"
+        ;;
+    *)
+        printf "Папки оставлены.\n"
+        ;;
+esac
 
 printf "\nНажмите Enter, чтобы закрыть окно..."
 read -r _
