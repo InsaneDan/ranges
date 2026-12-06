@@ -10,6 +10,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 
 @Service
 class FileDownloadService(private val fileService: FileService) {
@@ -88,4 +90,150 @@ class FileDownloadService(private val fileService: FileService) {
         }
     }
 
+    fun getParallel(fileName: String, chunkSize: Long, threads: Int): Path? {
+        val source = fileService.find(fileName) ?: return null
+        val name = source.fileName.toString()
+        Files.createDirectories(out)
+        val total = fileSize(source)
+        val ready = out.resolve(name)
+        val parts = out.resolve("$name.parts")
+        if (Files.isRegularFile(ready) && Files.size(ready) == total && !Files.exists(parts)) {
+            return ready
+        }
+        Files.createDirectories(parts)
+        val count = partCount(total, chunkSize)
+        downloadMissing(source, parts, total, chunkSize, count, threads)
+        if (!partsComplete(parts, total, chunkSize, count)) {
+            throw UncheckedIOException(IOException("Part is short"))
+        }
+        join(ready, parts, total, chunkSize, count, threads)
+        if (Files.size(ready) == total) {
+            deleteParts(parts)
+        }
+        return ready
+    }
+
+    private fun downloadMissing(
+        source: Path,
+        parts: Path,
+        total: Long,
+        chunkSize: Long,
+        count: Int,
+        threads: Int
+    ) {
+        val pool = Executors.newFixedThreadPool(threads)
+        try {
+            val tasks = mutableListOf<Callable<Unit>>()
+            for (index in 0 until count) {
+                val part = parts.resolve(index.toString())
+                if (have(part) != expectedSize(index, chunkSize, total)) {
+                    tasks.add(Callable { downloadPart(source, parts, index, chunkSize, total) })
+                }
+            }
+            pool.invokeAll(tasks).forEach { it.get() }
+        } finally {
+            pool.shutdown()
+        }
+    }
+
+    private fun downloadPart(source: Path, parts: Path, index: Int, chunkSize: Long, total: Long) {
+        val start = index.toLong() * chunkSize
+        val expected = expectedSize(index, chunkSize, total)
+        val part = parts.resolve(index.toString())
+        var have = have(part)
+        if (have > expected) {
+            Files.delete(part)
+            have = 0L
+        }
+        if (have == expected) {
+            return
+        }
+        val body = readAt(source, start + have, expected - have)
+        append(part, body)
+    }
+
+    private fun partsComplete(parts: Path, total: Long, chunkSize: Long, count: Int): Boolean {
+        for (index in 0 until count) {
+            val part = parts.resolve(index.toString())
+            if (have(part) != expectedSize(index, chunkSize, total)) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun join(ready: Path, parts: Path, total: Long, chunkSize: Long, count: Int, threads: Int) {
+        allocate(ready, total)
+        val pool = Executors.newFixedThreadPool(threads)
+        try {
+            val tasks = mutableListOf<Callable<Unit>>()
+            for (index in 0 until count) {
+                tasks.add(Callable { writePart(ready, parts, index, chunkSize, total) })
+            }
+            pool.invokeAll(tasks).forEach { it.get() }
+        } finally {
+            pool.shutdown()
+        }
+    }
+
+    private fun allocate(ready: Path, total: Long) {
+        FileChannel.open(ready, StandardOpenOption.CREATE, StandardOpenOption.WRITE).use { channel ->
+            channel.truncate(total)
+            if (channel.size() < total) {
+                channel.position(total - 1)
+                channel.write(ByteBuffer.wrap(byteArrayOf(0)))
+            }
+        }
+    }
+
+    private fun writePart(ready: Path, parts: Path, index: Int, chunkSize: Long, total: Long) {
+        val start = index.toLong() * chunkSize
+        val expected = expectedSize(index, chunkSize, total)
+        val part = parts.resolve(index.toString())
+        FileChannel.open(ready, StandardOpenOption.WRITE).use { target ->
+            FileChannel.open(part, StandardOpenOption.READ).use { source ->
+                target.position(start)
+                var sent = 0L
+                while (sent < expected) {
+                    val count = source.transferTo(sent, expected - sent, target)
+                    if (count == 0L) {
+                        return
+                    }
+                    sent += count
+                }
+            }
+        }
+    }
+
+    private fun partCount(total: Long, chunkSize: Long): Int {
+        var count = 0
+        var start = 0L
+        while (start < total) {
+            count += 1
+            start += chunkSize
+        }
+        return count
+    }
+
+    private fun expectedSize(index: Int, chunkSize: Long, total: Long): Long {
+        val start = index.toLong() * chunkSize
+        val end = minOf(start + chunkSize, total) - 1
+        return end - start + 1
+    }
+
+    private fun have(part: Path): Long {
+        if (!Files.exists(part)) {
+            return 0L
+        }
+        return Files.size(part)
+    }
+
+    private fun deleteParts(parts: Path) {
+        if (!Files.exists(parts)) {
+            return
+        }
+        Files.walk(parts).use { stream ->
+            stream.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) }
+        }
+    }
 }

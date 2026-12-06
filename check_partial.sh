@@ -344,6 +344,90 @@ else
     fail "Повторный getChunk снова создал sample.bin.part"
 fi
 
+log_step "9. Многопоточная загрузка getParallel"
+log_step "Создание большого файла"
+# large.bin, 1048576 байт (1 МиБ), байт с индексом i равен i % 256
+LC_ALL=C awk 'BEGIN { for (i = 0; i < 1048576; i++) printf "%c", i % 256 }' > data/large.bin
+assert_size data/large.bin 1048576 "Размер data/large.bin"
+
+rm -rf out/large.bin out/large.bin.parts
+
+curl -s -D out/parallel-missing.txt -o /dev/null "$BASE_URL/files/getParallel/missing.txt?chunkSize=262144&threads=3"
+assert_status out/parallel-missing.txt 404 "getParallel неизвестного файла -> 404"
+
+seconds=$(curl -s -D out/parallel.txt -o out/parallel.bin -w "%{time_total}" "$BASE_URL/files/getParallel/large.bin?chunkSize=262144&threads=3")
+assert_status out/parallel.txt 200 "getParallel large.bin -> 200"
+assert_header out/parallel.txt "Content-Length" "1048576" "Content-Length large.bin"
+assert_header out/parallel.txt "Content-Disposition" "inline;filename=large.bin" "Content-Disposition large.bin"
+assert_size out/parallel.bin 1048576 "Размер тела getParallel"
+assert_files_equal out/parallel.bin data/large.bin "Тело getParallel совпадает с data/large.bin"
+assert_size out/large.bin 1048576 "Размер собранного out/large.bin"
+assert_files_equal out/large.bin data/large.bin "out/large.bin совпадает с data/large.bin"
+if [ ! -d out/large.bin.parts ]; then
+    pass "Каталог large.bin.parts удалён после сборки"
+else
+    fail "Каталог large.bin.parts остался после сборки"
+fi
+printf "  время полной загрузки large.bin chunkSize=262144 threads=3: %s с\n" "$seconds"
+
+rm -f out/large.bin
+mkdir -p out/large.bin.parts
+LC_ALL=C awk 'BEGIN { for (i = 0; i < 10; i++) printf "%c", i % 256 }' > out/large.bin.parts/0
+assert_size out/large.bin.parts/0 10 "Короткая часть 0 перед повторной загрузкой"
+
+seconds=$(curl -s -D out/parallel-resume.txt -o out/parallel-resume.bin -w "%{time_total}" "$BASE_URL/files/getParallel/large.bin?chunkSize=262144&threads=3")
+assert_status out/parallel-resume.txt 200 "getParallel дочитывает недостающие части -> 200"
+assert_header out/parallel-resume.txt "Content-Length" "1048576" "Content-Length после докачки частей"
+assert_files_equal out/parallel-resume.bin data/large.bin "Тело после докачки частей совпадает с data/large.bin"
+assert_files_equal out/large.bin data/large.bin "out/large.bin после докачки частей совпадает с data/large.bin"
+if [ ! -d out/large.bin.parts ]; then
+    pass "Каталог large.bin.parts удалён после докачки частей"
+else
+    fail "Каталог large.bin.parts остался после докачки частей"
+fi
+printf "  время полной загрузки large.bin после короткой части, chunkSize=262144 threads=3: %s с\n" "$seconds"
+
+curl -s -D out/parallel-again.txt -o out/parallel-again.bin "$BASE_URL/files/getParallel/large.bin?chunkSize=262144&threads=3"
+assert_status out/parallel-again.txt 200 "Повторный getParallel уже собранного файла -> 200"
+assert_files_equal out/parallel-again.bin data/large.bin "Повторный getParallel совпадает с data/large.bin"
+if [ ! -d out/large.bin.parts ]; then
+    pass "Повторный getParallel не создаёт large.bin.parts"
+else
+    fail "Повторный getParallel снова создал large.bin.parts"
+fi
+
+log_step "10. getParallel chunkSize=500 threads=3"
+rm -rf out/large.bin out/large.bin.parts
+seconds=$(curl -s -D out/parallel-500-3.txt -o out/parallel-500-3.bin -w "%{time_total}" "$BASE_URL/files/getParallel/large.bin?chunkSize=500&threads=3")
+assert_status out/parallel-500-3.txt 200 "getParallel chunkSize=500 threads=3 -> 200"
+assert_header out/parallel-500-3.txt "Content-Length" "1048576" "Content-Length chunkSize=500 threads=3"
+assert_header out/parallel-500-3.txt "Content-Disposition" "inline;filename=large.bin" "Content-Disposition chunkSize=500 threads=3"
+assert_size out/parallel-500-3.bin 1048576 "Размер тела chunkSize=500 threads=3"
+assert_files_equal out/parallel-500-3.bin data/large.bin "Тело chunkSize=500 threads=3 совпадает с data/large.bin"
+assert_files_equal out/large.bin data/large.bin "out/large.bin после chunkSize=500 threads=3 совпадает с data/large.bin"
+if [ ! -d out/large.bin.parts ]; then
+    pass "Каталог large.bin.parts удалён после chunkSize=500 threads=3"
+else
+    fail "Каталог large.bin.parts остался после chunkSize=500 threads=3"
+fi
+printf "  время полной загрузки large.bin chunkSize=500 threads=3: %s с\n" "$seconds"
+
+log_step "11. getParallel chunkSize=500 threads=10"
+rm -rf out/large.bin out/large.bin.parts
+seconds=$(curl -s -D out/parallel-500-10.txt -o out/parallel-500-10.bin -w "%{time_total}" "$BASE_URL/files/getParallel/large.bin?chunkSize=500&threads=10")
+assert_status out/parallel-500-10.txt 200 "getParallel chunkSize=500 threads=10 -> 200"
+assert_header out/parallel-500-10.txt "Content-Length" "1048576" "Content-Length chunkSize=500 threads=10"
+assert_header out/parallel-500-10.txt "Content-Disposition" "inline;filename=large.bin" "Content-Disposition chunkSize=500 threads=10"
+assert_size out/parallel-500-10.bin 1048576 "Размер тела chunkSize=500 threads=10"
+assert_files_equal out/parallel-500-10.bin data/large.bin "Тело chunkSize=500 threads=10 совпадает с data/large.bin"
+assert_files_equal out/large.bin data/large.bin "out/large.bin после chunkSize=500 threads=10 совпадает с data/large.bin"
+if [ ! -d out/large.bin.parts ]; then
+    pass "Каталог large.bin.parts удалён после chunkSize=500 threads=10"
+else
+    fail "Каталог large.bin.parts остался после chunkSize=500 threads=10"
+fi
+printf "  время полной загрузки large.bin chunkSize=500 threads=10: %s с\n" "$seconds"
+
 # --- Итоги ---
 printf "\n========================================\n"
 printf "ИТОГО: Пройдено: %d | Провалено: %d\n" "$PASS" "$FAIL"

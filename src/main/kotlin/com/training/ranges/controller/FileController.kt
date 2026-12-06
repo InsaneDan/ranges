@@ -76,6 +76,27 @@ class FileController(
         return toResponse(fileName, chunk)
     }
 
+    @GetMapping("/getParallel/{fileName}")
+    fun getParallel(@PathVariable fileName: String,
+                    @RequestParam chunkSize: Long,
+                    @RequestParam threads: Int): ResponseEntity<*> {
+        val path = fileDownloadService.getParallel(fileName, chunkSize, threads)
+            ?: return ResponseEntity.notFound().build<Void>()
+        val resource = FileSystemResource(path)
+        val types = MediaTypeFactory.getMediaTypes(fileName)
+        val mediaType = types.firstOrNull() ?: MediaType.APPLICATION_OCTET_STREAM
+        val size = try {
+            Files.size(path)
+        } catch (exception: IOException) {
+            throw UncheckedIOException(exception)
+        }
+        return ResponseEntity.ok()
+            .contentType(mediaType)
+            .contentLength(size)
+            .header(HttpHeaders.CONTENT_DISPOSITION, "inline;filename=$fileName")
+            .body(resource)
+    }
+
     private fun toResponse(fileName: String, fileChunk: FileChunk): ResponseEntity<*> {
         val types = MediaTypeFactory.getMediaTypes(fileName)
         val mediaType = types.firstOrNull() ?: MediaType.APPLICATION_OCTET_STREAM
