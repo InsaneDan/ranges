@@ -1,6 +1,274 @@
+#!/bin/sh
+
+# --- СОЗДАТЬ ФАЙЛЫ ДЛЯ ТЕСТОВ ---
+mkdir -p data/nested
+
+# Создание файлов в каталоге раздачи, длина 5 байт
+printf "hello" > data/a.txt
+printf "world" > data/b.txt
+
+# файл вне целевой папки (не должен отображаться)
+printf "secret" > data/nested/secret.txt
+
+# Создание data/sample.bin (300 байт: 0..255, затем 0..43)
+LC_ALL=C awk 'BEGIN { for (i = 0; i < 300; i++) printf "%c", i % 256 }' > data/sample.bin
+
+# Создание data/short.bin (40 байт: 0..39)
+LC_ALL=C awk 'BEGIN { for (i = 0; i < 40; i++) printf "%c", i }' > data/short.bin
+
+# Создание data/empty.bin (0 байт: пустой)
+LC_ALL=C awk > data/empty.bin
+
+# --- ТЕСТОВЫЕ СЦЕНАРИИ ---
+BASE_URL="http://localhost:8081"
+PASS=0
+FAIL=0
+
 mkdir -p out
-curl -D out/closed.txt -o out/closed.bin -H "Range: 0-99" http://localhost:8081/files/getBytes/sample.bin_
-curl -D out/open.txt -o out/open.bin -H "Range: 100-" http://localhost:8081/files/getBytes/sample.bin_
-curl -D out/suffix.txt -o out/suffix.bin -H "Range: -50" http://localhost:8081/files/getBytes/sample.bin_
-curl -D out/short.txt -o out/short.bin -H "Range: -50" http://localhost:8081/files/getBytes/short.bin_
-curl -D out/whole.txt -o out/whole.bin -H "Range: 0-299" http://localhost:8081/files/getBytes/sample.bin_
+
+# --- Вспомогательные функции ---
+
+log_step() {
+    printf "\n=== %s ===\n" "$1"
+}
+
+pass() {
+    printf "  ✅ %s\n" "$1"
+    PASS=$((PASS + 1))
+}
+
+fail() {
+    printf "  ❌ %s\n" "$1"
+    FAIL=$((FAIL + 1))
+}
+
+# Проверка HTTP-статуса в файле заголовков
+assert_status() {
+    file="$1"
+    expected="$2"
+    desc="$3"
+    actual=$(awk 'NR==1 {print $2}' "$file" | tr -d '\r')
+    if [ "$actual" = "$expected" ]; then
+        pass "$desc (HTTP $actual)"
+    else
+        fail "$desc: ожидался HTTP $expected, получен '$actual'"
+    fi
+}
+
+# Проверка наличия заголовка (без учёта регистра имени)
+assert_header() {
+    file="$1"
+    header_name="$2"
+    expected_val="$3"
+    desc="$4"
+    # Ищем заголовок, убираем \r и пробелы после двоеточия
+    actual=$(tr -d '\r' < "$file" | grep -i "^${header_name}:" | head -n 1 | sed -E 's/^[^:]+:[[:space:]]*//')
+    if [ "$actual" = "$expected_val" ]; then
+        pass "$desc ($header_name: $actual)"
+    else
+        fail "$desc: ожидался '$header_name: $expected_val', получено '$actual'"
+    fi
+}
+
+# Проверка размера файла в байтах
+assert_size() {
+    file="$1"
+    expected="$2"
+    desc="$3"
+    actual=$(wc -c < "$file" | tr -d ' ')
+    if [ "$actual" -eq "$expected" ] 2>/dev/null; then
+        pass "$desc (размер $actual байт)"
+    else
+        fail "$desc: ожидался размер $expected байт, получено '$actual'"
+    fi
+}
+
+# Побайтовое сравнение двух файлов
+assert_files_equal() {
+    f1="$1"
+    f2="$2"
+    desc="$3"
+    if cmp -s "$f1" "$f2"; then
+        pass "$desc"
+    else
+        fail "$desc: файлы $f1 и $f2 различаются"
+    fi
+}
+
+# Проверка наличия подстроки в файле
+assert_contains() {
+    file="$1"
+    substr="$2"
+    desc="$3"
+    if grep -qF "$substr" "$file"; then
+        pass "$desc"
+    else
+        fail "$desc: в $file не найдено '$substr'"
+    fi
+}
+
+# --- Выполнение тестов ---
+
+log_step "1. Подготовка исходных данных и запрос списков"
+assert_size "data/sample.bin" 300 "Размер эталонного data/sample.bin"
+
+curl -s -D out/files.txt -o out/1_files.json "$BASE_URL/files"
+assert_status out/files.txt 200 "GET /files возвращает 200"
+
+curl -s -D out/api-docs.txt -o out/api-docs.json "$BASE_URL/v3/api-docs"
+assert_status out/api-docs.txt 200 "GET /v3/api-docs возвращает 200"
+assert_contains out/api-docs.json "Ranges" "OpenAPI содержит упоминание Ranges"
+assert_contains out/api-docs.json "/files" "OpenAPI содержит путь /files"
+assert_contains out/api-docs.json "/files/getBytes/{fileName}" "OpenAPI содержит путь /files/getBytes/{fileName}"
+
+curl -s -D out/files-swagger.txt -o out/files-swagger.json "$BASE_URL/files"
+assert_status out/files-swagger.txt 200 "Повторный GET /files после api-docs возвращает 200"
+
+log_step "2. HEAD и полный GET для a.txt"
+curl -s -I "$BASE_URL/files/getBytes/a.txt" > out/a-head.txt
+assert_status out/a-head.txt 200 "HEAD a.txt статус 200"
+assert_header out/a-head.txt "Content-Type" "text/plain" "HEAD a.txt Content-Type"
+assert_header out/a-head.txt "Content-Length" "5" "HEAD a.txt Content-Length"
+assert_header out/a-head.txt "Accept-Ranges" "bytes" "HEAD a.txt Accept-Ranges"
+
+curl -s -D out/a-headers.txt -o out/a.txt "$BASE_URL/files/getBytes/a.txt"
+assert_status out/a-headers.txt 200 "GET a.txt статус 200"
+assert_files_equal out/a.txt data/a.txt "Содержимое out/a.txt совпадает с data/a.txt"
+
+log_step "3. Несуществующие файлы, каталоги и path traversal (ожидается 404)"
+curl -s -D out/missing.txt -o /dev/null "$BASE_URL/files/getBytes/missing.txt"
+assert_status out/missing.txt 404 "Несуществующий файл -> 404"
+
+curl -s -D out/nested.txt -o /dev/null "$BASE_URL/files/getBytes/nested"
+assert_status out/nested.txt 404 "Запрос каталога -> 404"
+
+curl -s -D out/outside.txt -o /dev/null "$BASE_URL/files/getBytes/..%5README.md"
+assert_status out/outside.txt 404 "Попытка выхода из каталога -> 404"
+
+log_step "4. Несуществующие файлы с суффиксом _ (из начала скрипта)"
+curl -s -D out/closed_u.txt -o /dev/null -H "Range: 0-99" "$BASE_URL/files/getBytes/sample.bin_"
+assert_status out/closed_u.txt 404 "sample.bin_ (Range 0-99) -> 404"
+
+curl -s -D out/open_u.txt -o /dev/null -H "Range: 100-" "$BASE_URL/files/getBytes/sample.bin_"
+assert_status out/open_u.txt 404 "sample.bin_ (Range 100-) -> 404"
+
+curl -s -D out/suffix_u.txt -o /dev/null -H "Range: -50" "$BASE_URL/files/getBytes/sample.bin_"
+assert_status out/suffix_u.txt 404 "sample.bin_ (Range -50) -> 404"
+
+curl -s -D out/short_u.txt -o /dev/null -H "Range: -50" "$BASE_URL/files/getBytes/short.bin_"
+assert_status out/short_u.txt 404 "short.bin_ (Range -50) -> 404"
+
+log_step "5. Валидные Range-запросы для sample.bin и short.bin"
+curl -s -D out/closed.txt -o out/closed.bin -H "Range: 0-99" "$BASE_URL/files/getBytes/sample.bin"
+assert_status out/closed.txt 206 "Закрытый диапазон 0-99 -> 206"
+assert_size out/closed.bin 100 "Длина closed.bin"
+
+# Проверка значений байтов в closed.bin (байт[i] == i)
+ok=true
+i=0
+while [ "$i" -lt 100 ]; do
+    b=$(od -An -t u1 -j "$i" -N 1 out/closed.bin | tr -d ' ')
+    if [ "$b" -ne "$i" ]; then
+        ok=false
+        break
+    fi
+    i=$((i + 1))
+done
+if [ "$ok" = true ]; then
+    pass "Байты closed.bin соответствуют 0..99"
+else
+    fail "Ошибка в байтах closed.bin на позиции $i (ожидалось $i, получено $b)"
+fi
+
+curl -s -D out/open.txt -o out/open.bin -H "Range: 100-" "$BASE_URL/files/getBytes/sample.bin"
+assert_status out/open.txt 206 "Открытый диапазон 100- -> 206"
+assert_size out/open.bin 200 "Длина open.bin"
+
+curl -s -D out/suffix.txt -o out/suffix.bin -H "Range: -50" "$BASE_URL/files/getBytes/sample.bin"
+assert_status out/suffix.txt 206 "Суффикс -50 -> 206"
+assert_size out/suffix.bin 50 "Длина suffix.bin"
+
+# Проверка значений байтов в suffix.bin (байты с 250 по 299)
+ok=true
+i=0
+while [ "$i" -lt 50 ]; do
+    expect=$(((250 + i) % 256))
+    b=$(od -An -t u1 -j "$i" -N 1 out/suffix.bin | tr -d ' ')
+    if [ "$b" -ne "$expect" ]; then
+        ok=false
+        break
+    fi
+    i=$((i + 1))
+done
+if [ "$ok" = true ]; then
+    pass "Байты suffix.bin соответствуют 250..299 (mod 256)"
+else
+    fail "Ошибка в байтах suffix.bin на позиции $i (ожидалось $expect, получено $b)"
+fi
+
+curl -s -D out/short.txt -o out/short.bin -H "Range: -50" "$BASE_URL/files/getBytes/short.bin"
+assert_status out/short.txt 206 "Суффикс -50 длиннее short.bin -> 206"
+assert_files_equal out/short.bin data/short.bin "out/short.bin совпадает с data/short.bin"
+
+curl -s -D out/whole.txt -o out/whole.bin -H "Range: 0-299" "$BASE_URL/files/getBytes/sample.bin"
+assert_status out/whole.txt 206 "Полный диапазон 0-299 -> 206"
+assert_files_equal out/whole.bin data/sample.bin "out/whole.bin совпадает с data/sample.bin"
+
+curl -s -D out/sample-full.txt -o out/sample-full.bin "$BASE_URL/files/getBytes/sample.bin"
+assert_status out/sample-full.txt 200 "sample.bin без Range -> 200"
+assert_files_equal out/sample-full.bin data/sample.bin "out/sample-full.bin совпадает с data/sample.bin"
+
+log_step "6. Граничные случаи, ошибки парсинга и 416 Range Not Satisfiable"
+curl -s -D out/multi.txt -o /dev/null -H "Range: 0-1,2-3" "$BASE_URL/files/getBytes/sample.bin"
+assert_status out/multi.txt 400 "Несколько диапазонов (0-1,2-3) -> 400"
+
+curl -s -D out/beyond-far.txt -o /dev/null -H "Range: 1000-2000" "$BASE_URL/files/getBytes/sample.bin"
+assert_status out/beyond-far.txt 416 "Старт далеко за концом (1000-2000) -> 416"
+assert_header out/beyond-far.txt "Content-Range" "bytes */300" "Content-Range для 1000-2000"
+
+curl -s -D out/beyond-edge.txt -o /dev/null -H "Range: 300-399" "$BASE_URL/files/getBytes/sample.bin"
+assert_status out/beyond-edge.txt 416 "Старт на границе конца (300-399) -> 416"
+assert_header out/beyond-edge.txt "Content-Range" "bytes */300" "Content-Range для 300-399"
+
+curl -s -D out/unparsed.txt -o /dev/null -H "Range: 9223372036854775808-0" "$BASE_URL/files/getBytes/sample.bin"
+assert_status out/unparsed.txt 416 "Переполнение long -> 416"
+assert_header out/unparsed.txt "Content-Range" "bytes */300" "Content-Range при переполнении long"
+
+curl -s -D out/empty-range.txt -o /dev/null -H "Range: 0-0" "$BASE_URL/files/getBytes/empty.bin"
+assert_status out/empty-range.txt 416 "Пустой файл с Range 0-0 -> 416"
+assert_header out/empty-range.txt "Content-Range" "bytes */0" "Content-Range для пустого файла"
+
+curl -s -D out/empty-full.txt -o out/empty-full.bin "$BASE_URL/files/getBytes/empty.bin"
+assert_status out/empty-full.txt 200 "Пустой файл без Range -> 200"
+assert_header out/empty-full.txt "Content-Length" "0" "Content-Length пустого файла"
+assert_size out/empty-full.bin 0 "Размер скачанного empty-full.bin"
+
+curl -s -D out/still-206.txt -o /dev/null -H "Range: 0-99" "$BASE_URL/files/getBytes/sample.bin"
+assert_status out/still-206.txt 206 "Повторный Range 0-99 не сломан веткой 416 -> 206"
+
+log_step "7. Сценарий докачки файла по частям"
+curl -s -D out/head1.txt -o out/part1.bin -H "Range: 0-99" "$BASE_URL/files/getBytes/sample.bin"
+assert_status out/head1.txt 206 "Докачка часть 1 (0-99) -> 206"
+assert_size out/part1.bin 100 "Размер part1.bin"
+
+curl -s -D out/head2.txt -o out/part2.bin -H "Range: 100-" "$BASE_URL/files/getBytes/sample.bin"
+assert_status out/head2.txt 206 "Докачка часть 2 (100-) -> 206"
+assert_header out/head2.txt "Content-Range" "bytes 100-299/300" "Content-Range для части 2"
+assert_size out/part2.bin 200 "Размер part2.bin"
+
+cat out/part1.bin out/part2.bin > out/result.bin
+assert_size out/result.bin 300 "Размер склеенного result.bin"
+assert_files_equal out/result.bin data/sample.bin "Склеенный result.bin побайтово совпадает с data/sample.bin"
+
+# --- Итоги ---
+printf "\n========================================\n"
+printf "ИТОГО: Пройдено: %d | Провалено: %d\n" "$PASS" "$FAIL"
+printf "========================================\n"
+
+printf "\nНажмите Enter, чтобы закрыть окно..."
+read -r _
+
+if [ "$FAIL" -gt 0 ]; then
+    exit 1
+fi
+exit 0
