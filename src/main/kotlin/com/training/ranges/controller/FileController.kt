@@ -123,6 +123,7 @@ class FileController(private val fileService: FileService) {
         return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT)
             .contentType(mediaType)
             .header(HttpHeaders.ACCEPT_RANGES, "bytes")
+            .header(HttpHeaders.CONTENT_DISPOSITION, "inline;filename=${path.fileName}.part")
             .body(region)
     }
 
