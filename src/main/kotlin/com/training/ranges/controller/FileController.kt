@@ -3,6 +3,7 @@ package com.training.ranges.controller
 import com.training.ranges.dto.FileItem
 import com.training.ranges.service.FileService
 import jakarta.validation.constraints.Pattern
+import org.slf4j.LoggerFactory
 import org.springframework.core.io.FileSystemResource
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpRange
@@ -24,10 +25,13 @@ import java.nio.file.Path
 @RequestMapping("/files")
 class FileController(private val fileService: FileService) {
 
+    private val log = LoggerFactory.getLogger(FileService::class.java)
+
     /**
-     * Получить список всех файлов, доступных для скачивания
+     * Возвращает обычные файлы каталога раздачи: имя и размер в байтах.
+     * Вложенные папки в список не входят.
      *
-     * @return the file items
+     * @return файлы по алфавиту имени
      */
     @GetMapping
     fun files(): List<FileItem>  {
@@ -35,12 +39,16 @@ class FileController(private val fileService: FileService) {
     }
 
     /**
-     * Получить часть файла в виде массива байтов (json).
-     * Если не указан диапазон - весь файл
+     * Возвращает файл целиком или один диапазон байтов
      *
-     * @param fileName the file name
-     * @param rangeBytes
-     * @return the response entity
+     * Заголовок `Range` необязателен (только границы, без `bytes=`):
+     * аннотация пропускает цифры и один дефис, например `0-99` или `100-`.
+     * Пустое значение — весь файл и код 200. Одна пара границ — код 206.
+     * Неизвестное имя, каталог и имя вне каталога раздачи — код 404.
+     *
+     * @param fileName имя файла внутри каталога раздачи, без пути
+     * @param rangeBytes границы диапазона; `null`, если заголовка нет
+     * @return файл, кусок файла, код 404, 400 или 416
      */
     @GetMapping("/getBytes/{fileName}")
     fun download(@PathVariable fileName: String,
@@ -53,6 +61,16 @@ class FileController(private val fileService: FileService) {
         return partial(path, rangeBytes)
     }
 
+    /**
+     * Отдаёт файл целиком, код 200.
+     *
+     * Тип содержимого берётся по имени файла. В ответе длина файла
+     * и заголовок `Accept-Ranges: bytes`.
+     *
+     * @param path файл внутри каталога раздачи
+     * @param fileName имя из адреса, по нему выбирается тип содержимого
+     * @return файл и заголовки полной отдачи
+     */
     private fun full(path: Path, fileName: String): ResponseEntity<FileSystemResource> {
         val resource = FileSystemResource(path)
         val types = MediaTypeFactory.getMediaTypes(fileName)
@@ -70,11 +88,15 @@ class FileController(private val fileService: FileService) {
     }
 
     /**
-     * Partial
+     * Отдаёт один диапазон байтов, код 206.
      *
-     * @param path
-     * @param range
-     * @return the response entity
+     * Если в строке нет префикса `bytes=`, он добавляется перед разбором.
+     * Несколько диапазонов — код 400. Строку нельзя разобрать или начало
+     * диапазона уже за концом файла — код 416.
+     *
+     * @param path файл внутри каталога раздачи
+     * @param range границы из заголовка `Range`
+     * @return кусок файла, код 400 или код 416
      */
     private fun partial(path: Path, range: String?): ResponseEntity<*> {
         // если в диапазон передали только числа - дописать префикс для правильного парсинга
@@ -105,11 +127,13 @@ class FileController(private val fileService: FileService) {
     }
 
     /**
-     * Возвращает HTTP 416, в заголовке - размер файла
+     * Отказ 416: запрошенные байты из файла взять нельзя.
      *
-     * @param path
-     * @return the response entity
-     * @throws UncheckedIOException - если файл отсутствует
+     * В заголовке `Content-Range` передаётся размер файла. Тела в ответе нет.
+     *
+     * @param path файл, размер которого попадает в заголовок
+     * @return ответ 416
+     * @throws UncheckedIOException если размер прочитать не удалось
      */
     private fun unsatisfiable(path: Path): ResponseEntity<Void> {
         val size = try {

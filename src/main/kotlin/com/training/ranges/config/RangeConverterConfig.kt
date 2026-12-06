@@ -11,10 +11,20 @@ import java.lang.reflect.Type
 @Configuration
 class RangeConverterConfig : WebMvcConfigurer {
 
+    /**
+     * Добавляет конвертер региона к преобразователям ответа.
+     *
+     * @param builder набор конвертеров, которым Spring пишет тело ответа
+     */
     override fun configureMessageConverters(builder: HttpMessageConverters.ServerBuilder) {
         builder.addCustomConverter(regionConverter())
     }
 
+    /**
+     * Конвертер, который пишет тело, если в ответе лежит [ResourceRegion].
+     *
+     * @return конвертер с дополнительной проверкой фактического класса
+     */
     private fun regionConverter(): ResourceRegionHttpMessageConverter {
         return object : ResourceRegionHttpMessageConverter() {
             override fun canWrite(type: Type?, clazz: Class<*>?, mediaType: MediaType?): Boolean {
